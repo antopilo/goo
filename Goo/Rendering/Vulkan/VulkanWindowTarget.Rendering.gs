@@ -106,6 +106,12 @@ internal unsafe partial class VulkanWindowTarget {
   }
 
   private func AcquireSwapchainForRender(current VulkanSwapchainGeneration) bool {
+    if current.UsesPersistentTarget {
+      guard let allocator = memoryAllocator else {
+        throw InvalidOperationException("Vulkan memory allocator is unavailable")
+      }
+      current.EnsurePersistentTarget(allocator)
+    }
     activeFrameId = nextFrameId + 1uL
     nextFrameId = activeFrameId
     frameFailureRetryable = false
@@ -204,6 +210,11 @@ internal unsafe partial class VulkanWindowTarget {
     activeImageLayout = current.CurrentLayout(imageIndex)
     activeImagePromoted = current.PromoteAcquiredSceneVersion(imageIndex)
     activeAppliedSceneVersion = current.AppliedSceneVersion(imageIndex)
+    if let target = current.PersistentTarget {
+      target.AbandonRecorded()
+      activeImagePromoted = target.SceneVersion != 0uL
+      activeAppliedSceneVersion = target.SceneVersion
+    }
     activeSceneVersion = 0uL
     activeDamageRegion = VulkanDamageRegion{}
     activePartialRedraw = false
@@ -394,7 +405,7 @@ internal unsafe partial class VulkanWindowTarget {
           }
         } else if !hasDamage {
           let imageInPresentLayout = activeImagePromoted
-            || activeImageLayout == VkConstants.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            || current.PersistentTarget == nil && activeImageLayout == VkConstants.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
           if imageInPresentLayout && !forceRenderDemand {
             activeDamageRegion = VulkanDamageRegion{}
             activePartialRedraw = false
@@ -451,8 +462,8 @@ internal unsafe partial class VulkanWindowTarget {
         BeginRendering(current, slot, activeImageIndex, activeDamageRegion)
         renderer.ConfigureLayerFrame(
           slot.CommandBuffer,
-          current.Image(activeImageIndex),
-          current.ImageView(activeImageIndex),
+          current.RenderImage(activeImageIndex),
+          current.RenderImageView(activeImageIndex),
           current.Extent,
           completedGraphicsSubmissionSerial)
         renderer.ConfigureTimestampRecording(
