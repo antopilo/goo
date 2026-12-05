@@ -309,8 +309,9 @@ internal unsafe partial class VulkanPrimitiveRenderer {
 
     /// Fills the opaque interior of a large root-target box with an attachment clear and returns it, so the box
     /// shader runs only around it. Inside that interior the shader writes the box color unpacked from its
-    /// primitive record at full coverage and alpha, which source-over blending stores unchanged; the clear
-    /// stores the same color. Returns nil when the draw has no such interior larger than <paramref name="hidden"/>.
+    /// primitive record at full box and clip coverage and alpha, which source-over blending stores unchanged;
+    /// the clear stores the same color. Returns nil when the draw has no such interior larger than
+    /// <paramref name="hidden"/>.
     private func ClearOpaqueInterior(
         commandBuffer VkCommandBuffer,
         reference DrawRef,
@@ -318,7 +319,7 @@ internal unsafe partial class VulkanPrimitiveRenderer {
         drawIndex int32,
         hidden PrimitiveClip?
     ) PrimitiveClip? {
-        if layerDepth != 0 || currentTarget != nil || reference.ClipChainId != 0
+        if layerDepth != 0 || currentTarget != nil
         || (reference.Kind != SceneDrawKind.SolidBox && reference.Kind != SceneDrawKind.RoundedBox) {
             return nil
         }
@@ -341,7 +342,7 @@ internal unsafe partial class VulkanPrimitiveRenderer {
             }
         }
         interior = Intersect(
-            Intersect(interior, Deflate(RectClipPixels(frame, occlusionDrawRectClips[drawIndex]), 1)),
+            Intersect(interior, ShaderClipInterior(frame, occlusionDrawRectClips[drawIndex], reference.ClipChainId)),
             clipStack[clipDepth - 1]
         )
         let area = ClipArea(interior)
@@ -383,6 +384,66 @@ internal unsafe partial class VulkanPrimitiveRenderer {
         Top: value.Top + amount,
         Right: value.Right - amount,
         Bottom: value.Bottom - amount,
+    }
+
+    /// Returns the root-target pixels whose centers lie inside the inner bounds the shader gives every rect clip and
+    /// analytic path clip of a draw, where it reports clip coverage of exactly 1 without evaluating the edge; empty
+    /// when a mask is not an analytic box.
+    private func ShaderClipInterior(frame SceneFrame, rectClip int32, pathClipChainId int32) PrimitiveClip {
+        var interior = PrimitiveClip{Right: int32(activeExtent.width), Bottom: int32(activeExtent.height)}
+        var chain = pathClipChainId
+        var steps int32 = 0
+        while chain > 0 && steps <= frame.ClipChainCount && !IsEmptyClip(interior) {
+            let record = frame.ClipChains[chain]
+            if (record.Flags & uint32(SceneClipChainFlags.Zero)) != 0u || record.MaskIndex < 0
+            || !frame.ClipMasks[record.MaskIndex].AnalyticBox {
+                return PrimitiveClip{}
+            }
+            let mask = frame.ClipMasks[record.MaskIndex]
+            let radius = MathF.Max(
+                MathF.Max(mask.RadiusTopLeft, mask.RadiusTopRight),
+                MathF.Max(mask.RadiusBottomRight, mask.RadiusBottomLeft)
+            )
+            interior = Intersect(interior, ShaderBoxInterior(frame, mask.Bounds, mask.TransformIndex, radius))
+            chain = record.ParentIndex
+            steps++
+        }
+        var cursor = rectClip
+        var depth int32 = 0
+        while cursor >= 0 && depth <= frame.RectClipCount && !IsEmptyClip(interior) {
+            let value = frame.RectClips[cursor]
+            interior = Intersect(interior, ShaderBoxInterior(frame, value.Bounds, value.TransformIndex, 0.0F))
+            cursor = value.ParentIndex
+            depth++
+        }
+        return interior
+    }
+
+    /// Mirrors the inner bounds the scissor table writes for a rounded clip record (the screen box inset by the
+    /// largest radius plus 1.5 pixels), shrunk by one more pixel against rounding differences.
+    private func ShaderBoxInterior(
+        frame SceneFrame,
+        bounds ConservativeBounds,
+        transformIndex int32,
+        radius float32
+    ) PrimitiveClip {
+        let transform = ResolveTransform(frame, transformIndex)
+        if bounds.IsEmpty || transform.B != 0.0F || transform.C != 0.0F || transform.A == 0.0F || transform.D == 0.0F {
+            return PrimitiveClip{}
+        }
+        let x0 = transform.A * bounds.X + transform.TX
+        let x1 = transform.A * bounds.Right + transform.TX
+        let y0 = transform.D * bounds.Y + transform.TY
+        let y1 = transform.D * bounds.Bottom + transform.TY
+        let insetX = MathF.Max(radius, 0.0F) * MathF.Abs(transform.A) + 1.5F
+        let insetY = MathF.Max(radius, 0.0F) * MathF.Abs(transform.D) + 1.5F
+        let limit = float32(Int32.MaxValue / 2)
+        return PrimitiveClip{
+            Left: int32(Math.Clamp(MathF.Ceiling(MathF.Min(x0, x1) + insetX - 0.5F) + 1.0F, -limit, limit)),
+            Top: int32(Math.Clamp(MathF.Ceiling(MathF.Min(y0, y1) + insetY - 0.5F) + 1.0F, -limit, limit)),
+            Right: int32(Math.Clamp(MathF.Floor(MathF.Max(x0, x1) - insetX - 0.5F), -limit, limit)),
+            Bottom: int32(Math.Clamp(MathF.Floor(MathF.Max(y0, y1) - insetY - 0.5F), -limit, limit)),
+        }
     }
 
     private func PlanOccludedDraws(frame SceneFrame, damage PrimitiveClip) {
