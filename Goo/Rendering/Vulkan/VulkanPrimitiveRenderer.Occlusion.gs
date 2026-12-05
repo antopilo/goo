@@ -52,6 +52,8 @@ internal unsafe partial class VulkanPrimitiveRenderer {
         var segment int32 = 0
         var rectClipDepth int32 = 0
         var chunkIndex int32 = 0
+        var layerComposesOpaque = false
+        var layerOpaque = PrimitiveClip{}
         for drawIndex in 0 ... frame.DrawRefCount {
             let reference = frame.DrawRefs[drawIndex]
             let kind = reference.Kind
@@ -68,21 +70,41 @@ internal unsafe partial class VulkanPrimitiveRenderer {
             }
             switch kind {
                 case SceneDrawKind.LayerBegin {
-                    if depth == 0 && LayerReadsTarget(frame.Layer(reference.Index), frame) {
+                    let layer = frame.Layer(reference.Index)
+                    if depth == 0 && LayerReadsTarget(layer, frame) {
                         segment++
                         occlusionPlan[drawIndex] = OcclusionNone
                     }
+                    if depth == 0 {
+                        layerComposesOpaque = layer.Opacity >= 1.0F
+                        layerOpaque = PrimitiveClip{}
+                    }
+                    layerComposesOpaque = layerComposesOpaque && !LayerReadsTarget(layer, frame)
+                    && (layer.EffectIndex < 0 || depth > 0 && CompositesOver(frame, layer.EffectIndex))
                     depth++
                 }
                 case SceneDrawKind.LayerEnd {
                     depth--
                     occlusionPlan[drawIndex] = OcclusionNone
+                    if depth == 0 && layerComposesOpaque && !IsEmptyClip(layerOpaque) {
+                        let composite = Intersect(
+                            Intersect(layerOpaque, InsetLayerBounds(frame.Layer(reference.Index).Bounds)),
+                            Intersect(
+                                RectClipPixels(frame, occlusionDrawRectClips[drawIndex]),
+                                AnalyticClipChainInterior(frame, reference.ClipChainId)
+                            )
+                        )
+                        InsertOccluder(Intersect(composite, damage), drawIndex, segment)
+                    }
                 }
                 case SceneDrawKind.BackdropBlur, SceneDrawKind.GeneratorEffect {
                     if depth == 0 {
                         segment++
                         occlusionPlan[drawIndex] = OcclusionNone
                     }
+                    layerComposesOpaque = layerComposesOpaque && kind == SceneDrawKind.GeneratorEffect
+                    && !LayerReadsTarget(frame.Layer(reference.Index), frame)
+                    && CompositesOver(frame, frame.Layer(reference.Index).EffectIndex)
                 }
                 case SceneDrawKind.RectClipBegin {
                     if rectClipDepth >= occlusionRectClipStack.Length {
@@ -97,7 +119,19 @@ internal unsafe partial class VulkanPrimitiveRenderer {
                 case SceneDrawKind.SolidBox, SceneDrawKind.RoundedBox {
                     if depth == 0 && reference.ClipChainId == 0 && chunkIndex < frame.ChunkCount
                     && ChunkTouches(frame.Chunks[chunkIndex].Bounds, damage) {
-                        AddOccluder(frame, reference, drawIndex, segment, occlusionDrawRectClips[drawIndex], damage)
+                        let interior = Intersect(
+                            OccluderInterior(frame, reference),
+                            RectClipPixels(frame, occlusionDrawRectClips[drawIndex])
+                        )
+                        InsertOccluder(Intersect(interior, damage), drawIndex, segment)
+                    } else if depth == 1 && layerComposesOpaque && reference.ClipChainId == 0 {
+                        let interior = Intersect(
+                            OccluderInterior(frame, reference),
+                            RectClipPixels(frame, occlusionDrawRectClips[drawIndex])
+                        )
+                        if ClipArea(interior) > ClipArea(layerOpaque) {
+                            layerOpaque = interior
+                        }
                     }
                 }
                 default { }
@@ -113,26 +147,59 @@ internal unsafe partial class VulkanPrimitiveRenderer {
             BackdropBlurRadius(record, frame) > 0.0F
     }
 
-    private func AddOccluder(
-        frame SceneFrame,
-        reference DrawRef,
-        drawIndex int32,
-        segment int32,
-        rectClip int32,
-        damage PrimitiveClip
-    ) {
-        var interior = if reference.Kind == SceneDrawKind.SolidBox {
-            let value = frame.SolidBoxes[reference.Index]
-            OpaqueInterior(frame, value.Bounds, value.Color, value.Opacity, value.TransformIndex, 0.0F)
-        } else {
-            let value = frame.RoundedBoxes[reference.Index]
+    /// Returns the target pixels an opaque solid or rounded box draw overwrites with opaque color.
+    private func OccluderInterior(frame SceneFrame, reference DrawRef) PrimitiveClip -> if reference.Kind
+    == SceneDrawKind.SolidBox {
+        let value = frame.SolidBoxes[reference.Index]
+        OpaqueInterior(frame, value.Bounds, value.Color, value.Opacity, value.TransformIndex, 0.0F)
+    } else {
+        let value = frame.RoundedBoxes[reference.Index]
+        let radius = MathF.Max(
+            MathF.Max(value.RadiusTopLeft, value.RadiusTopRight),
+            MathF.Max(value.RadiusBottomRight, value.RadiusBottomLeft)
+        )
+        OpaqueInterior(frame, value.Bounds, value.Color, value.Opacity, value.TransformIndex, radius)
+    }
+
+    /// Reports whether an effect composites with source-over blending, which never lowers destination alpha.
+    private func CompositesOver(frame SceneFrame, effectIndex int32) bool -> effectIndex >= 0 &&
+        frame.ShaderEffects[effectIndex].Program?.Program.ReplacesBackdrop == false
+
+    /// Returns the layer composite rectangle inset past the bilinear filter footprint of its edges.
+    private func InsetLayerBounds(bounds ConservativeBounds) PrimitiveClip -> PrimitiveClip{
+        Left: int32(MathF.Ceiling(bounds.X + 1.0F)),
+        Top: int32(MathF.Ceiling(bounds.Y + 1.0F)),
+        Right: int32(MathF.Floor(bounds.Right - 1.0F)),
+        Bottom: int32(MathF.Floor(bounds.Bottom - 1.0F)),
+    }
+
+    /// Returns pixels that every mask of a path clip chain fully covers; empty unless all masks are analytic boxes.
+    private func AnalyticClipChainInterior(frame SceneFrame, pathClipChainId int32) PrimitiveClip {
+        var interior = PrimitiveClip{Right: int32(activeExtent.width), Bottom: int32(activeExtent.height)}
+        var chain = pathClipChainId
+        var steps int32 = 0
+        while chain > 0 && steps <= frame.ClipChainCount && !IsEmptyClip(interior) {
+            let record = frame.ClipChains[chain]
+            if (record.Flags & uint32(SceneClipChainFlags.Zero)) != 0u || record.MaskIndex < 0
+            || !frame.ClipMasks[record.MaskIndex].AnalyticBox {
+                return PrimitiveClip{}
+            }
+            let mask = frame.ClipMasks[record.MaskIndex]
             let radius = MathF.Max(
-                MathF.Max(value.RadiusTopLeft, value.RadiusTopRight),
-                MathF.Max(value.RadiusBottomRight, value.RadiusBottomLeft)
+                MathF.Max(mask.RadiusTopLeft, mask.RadiusTopRight),
+                MathF.Max(mask.RadiusBottomRight, mask.RadiusBottomLeft)
             )
-            OpaqueInterior(frame, value.Bounds, value.Color, value.Opacity, value.TransformIndex, radius)
+            interior = Intersect(
+                interior,
+                BoxInterior(frame, mask.Bounds, mask.TransformIndex, radius, OccluderEdgeMarginPixels)
+            )
+            chain = record.ParentIndex
+            steps++
         }
-        interior = Intersect(Intersect(interior, damage), RectClipPixels(frame, rectClip))
+        return interior
+    }
+
+    private func InsertOccluder(interior PrimitiveClip, drawIndex int32, segment int32) {
         let area = ClipArea(interior)
         if area < OccluderMinimumPixels {
             return
