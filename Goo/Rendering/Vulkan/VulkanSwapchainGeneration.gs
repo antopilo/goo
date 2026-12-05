@@ -114,6 +114,8 @@ internal unsafe partial class VulkanSwapchainGeneration : IDisposable {
     }
   }
 
+  internal prop ImageUsage uint32{ get -> imageUsage }
+
   internal prop SupportsTransferSource bool{
     get -> UsesPersistentTarget || (imageUsage & uint32(VkConstants.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) != 0u
   }

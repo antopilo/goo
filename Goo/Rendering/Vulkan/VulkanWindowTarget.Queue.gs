@@ -41,6 +41,7 @@ internal unsafe partial class VulkanWindowTarget {
           target.RecordPresentCopy(slot.CommandBuffer, current.Image(activeImageIndex), rendered,
             if !rendered { target.SceneVersion } else if sceneRecorded { activeSceneVersion } else { 0uL })
         }
+        VerifyCapturePost(current, slot.CommandBuffer)
       }
       EndDiagnosticTimestamp(slot, VulkanDiagnosticTimestampStage.Frame)
       let endStart = DiagnosticTimestamp()
@@ -325,6 +326,7 @@ internal unsafe partial class VulkanWindowTarget {
     }
     lastFrameSubmitted = !initialImageUploadFrame
     current.PersistentTarget?.CommitSubmitted()
+    if !initialImageUploadFrame { VerifyMarkSubmitted() }
     try {
       if !initialImageUploadFrame { layerPool?.MarkSubmitted(pendingGlobalSubmissionSerial) }
       if clipMaskFramePrepared {

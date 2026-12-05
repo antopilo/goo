@@ -31,6 +31,7 @@ internal unsafe partial class VulkanWindowTarget {
     slot VulkanFrameSlot,
     imageIndex uint32,
     damage VulkanDamageRegion) {
+      VerifyCapturePre(current, slot.CommandBuffer)
       let image = current.Image(imageIndex)
       let oldLayout = current.CurrentLayout(imageIndex)
       var srcStageMask VkPipelineStageFlags2

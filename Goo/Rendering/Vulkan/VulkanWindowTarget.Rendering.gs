@@ -215,6 +215,7 @@ internal unsafe partial class VulkanWindowTarget {
       activeImagePromoted = target.SceneVersion != 0uL
       activeAppliedSceneVersion = target.SceneVersion
     }
+    VerifyBeginFrame(current, slotIndex)
     activeSceneVersion = 0uL
     activeDamageRegion = VulkanDamageRegion{}
     activePartialRedraw = false

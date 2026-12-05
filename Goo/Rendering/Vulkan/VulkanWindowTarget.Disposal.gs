@@ -314,6 +314,7 @@ internal unsafe partial class VulkanWindowTarget {
     CloseDiagnosticFrame(false)
     ClearActiveFrame()
     DestroyDiagnosticTimestampPool()
+    ReleaseVerifyFrames()
     let timestampPoolDestroyed = ForceDestroyDiagnosticTimestampPool()
     let resources = frameResources
     if let renderer = primitiveRenderer {
