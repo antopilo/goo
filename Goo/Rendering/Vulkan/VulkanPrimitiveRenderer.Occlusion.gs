@@ -54,6 +54,7 @@ internal unsafe partial class VulkanPrimitiveRenderer {
         var chunkIndex int32 = 0
         var layerComposesOpaque = false
         var layerOpaque = PrimitiveClip{}
+        let fullResolutionLayers = (layerPool?.LayerResolutionShift ?? 0) == 0
         for drawIndex in 0 ... frame.DrawRefCount {
             let reference = frame.DrawRefs[drawIndex]
             let kind = reference.Kind
@@ -76,7 +77,7 @@ internal unsafe partial class VulkanPrimitiveRenderer {
                         occlusionPlan[drawIndex] = OcclusionNone
                     }
                     if depth == 0 {
-                        layerComposesOpaque = layer.Opacity >= 1.0F
+                        layerComposesOpaque = layer.Opacity >= 1.0F && fullResolutionLayers
                         layerOpaque = PrimitiveClip{}
                     }
                     layerComposesOpaque = layerComposesOpaque && !LayerReadsTarget(layer, frame)
@@ -89,10 +90,7 @@ internal unsafe partial class VulkanPrimitiveRenderer {
                     if depth == 0 && layerComposesOpaque && !IsEmptyClip(layerOpaque) {
                         let composite = Intersect(
                             Intersect(layerOpaque, InsetLayerBounds(frame.Layer(reference.Index).Bounds)),
-                            Intersect(
-                                RectClipPixels(frame, occlusionDrawRectClips[drawIndex]),
-                                AnalyticClipChainInterior(frame, reference.ClipChainId)
-                            )
+                            ShaderClipInterior(frame, occlusionDrawRectClips[drawIndex], reference.ClipChainId)
                         )
                         InsertOccluder(Intersect(composite, damage), drawIndex, segment)
                     }
@@ -117,17 +115,17 @@ internal unsafe partial class VulkanPrimitiveRenderer {
                     rectClipDepth--
                 }
                 case SceneDrawKind.SolidBox, SceneDrawKind.RoundedBox {
-                    if depth == 0 && reference.ClipChainId == 0 && chunkIndex < frame.ChunkCount
+                    if depth == 0 && chunkIndex < frame.ChunkCount
                     && ChunkTouches(frame.Chunks[chunkIndex].Bounds, damage) {
                         let interior = Intersect(
                             OccluderInterior(frame, reference),
-                            RectClipPixels(frame, occlusionDrawRectClips[drawIndex])
+                            ShaderClipInterior(frame, occlusionDrawRectClips[drawIndex], reference.ClipChainId)
                         )
                         InsertOccluder(Intersect(interior, damage), drawIndex, segment)
-                    } else if depth == 1 && layerComposesOpaque && reference.ClipChainId == 0 {
+                    } else if depth == 1 && layerComposesOpaque {
                         let interior = Intersect(
                             OccluderInterior(frame, reference),
-                            RectClipPixels(frame, occlusionDrawRectClips[drawIndex])
+                            ShaderClipInterior(frame, occlusionDrawRectClips[drawIndex], reference.ClipChainId)
                         )
                         if ClipArea(interior) > ClipArea(layerOpaque) {
                             layerOpaque = interior
@@ -171,32 +169,6 @@ internal unsafe partial class VulkanPrimitiveRenderer {
         Top: int32(MathF.Ceiling(bounds.Y + 1.0F)),
         Right: int32(MathF.Floor(bounds.Right - 1.0F)),
         Bottom: int32(MathF.Floor(bounds.Bottom - 1.0F)),
-    }
-
-    /// Returns pixels that every mask of a path clip chain fully covers; empty unless all masks are analytic boxes.
-    private func AnalyticClipChainInterior(frame SceneFrame, pathClipChainId int32) PrimitiveClip {
-        var interior = PrimitiveClip{Right: int32(activeExtent.width), Bottom: int32(activeExtent.height)}
-        var chain = pathClipChainId
-        var steps int32 = 0
-        while chain > 0 && steps <= frame.ClipChainCount && !IsEmptyClip(interior) {
-            let record = frame.ClipChains[chain]
-            if (record.Flags & uint32(SceneClipChainFlags.Zero)) != 0u || record.MaskIndex < 0
-            || !frame.ClipMasks[record.MaskIndex].AnalyticBox {
-                return PrimitiveClip{}
-            }
-            let mask = frame.ClipMasks[record.MaskIndex]
-            let radius = MathF.Max(
-                MathF.Max(mask.RadiusTopLeft, mask.RadiusTopRight),
-                MathF.Max(mask.RadiusBottomRight, mask.RadiusBottomLeft)
-            )
-            interior = Intersect(
-                interior,
-                BoxInterior(frame, mask.Bounds, mask.TransformIndex, radius, OccluderEdgeMarginPixels)
-            )
-            chain = record.ParentIndex
-            steps++
-        }
-        return interior
     }
 
     private func InsertOccluder(interior PrimitiveClip, drawIndex int32, segment int32) {
@@ -388,7 +360,8 @@ internal unsafe partial class VulkanPrimitiveRenderer {
 
     /// Returns the root-target pixels whose centers lie inside the inner bounds the shader gives every rect clip and
     /// analytic path clip of a draw, where it reports clip coverage of exactly 1 without evaluating the edge; empty
-    /// when a mask is not an analytic box.
+    /// when a mask is not an analytic box. Chains deeper than the shader evaluates stay valid, as the shader then
+    /// drops inner clips, which only leaves more pixels at coverage 1.
     private func ShaderClipInterior(frame SceneFrame, rectClip int32, pathClipChainId int32) PrimitiveClip {
         var interior = PrimitiveClip{Right: int32(activeExtent.width), Bottom: int32(activeExtent.height)}
         var chain = pathClipChainId
@@ -504,7 +477,7 @@ internal unsafe partial class VulkanPrimitiveRenderer {
         }
     }
 
-    /// Returns the intersection of a rectangle clip and its ancestors in target pixels.
+    /// Returns a pixel rectangle containing the intersection of a rectangle clip and its ancestors.
     private func RectClipPixels(frame SceneFrame, rectClip int32) PrimitiveClip {
         let unclipped = PrimitiveClip{Right: int32(activeExtent.width), Bottom: int32(activeExtent.height)}
         if rectClip < 0 {
@@ -515,8 +488,12 @@ internal unsafe partial class VulkanPrimitiveRenderer {
             var depth int32 = 0
             var cursor = rectClip
             while cursor >= 0 && depth <= frame.RectClipCount {
-                clip = Intersect(clip, ResolveRectClip(frame, frame.RectClips[cursor], activeExtent))
-                cursor = frame.RectClips[cursor].ParentIndex
+                let value = frame.RectClips[cursor]
+                clip = Intersect(
+                    clip,
+                    TransformedPixelBounds(frame, value.Bounds, value.TransformIndex) ?? PrimitiveClip{}
+                )
+                cursor = value.ParentIndex
                 depth++
             }
             rectClipPixels[rectClip] = clip
