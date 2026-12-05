@@ -123,22 +123,29 @@ internal unsafe sealed class VulkanPersistentColorTarget {
         let pipelineBarrier = dispatch.vkCmdPipelineBarrier2
         pipelineBarrier(commandBuffer, &dependency)
 
-        var region = VkImageCopy{}
+        // Mirroring the source and the destination alike makes this blit an exact copy that MoltenVK can only
+        // perform as a draw into the swapchain image. A vkCmdCopyImage becomes a Metal blit pass instead, and on a
+        // GPU busy with other processes a blit pass after the frame's render pass about doubled the frame's latency.
+        var region = VkImageBlit{}
         region.srcSubresource = VkImageSubresourceLayers{
             aspectMask: uint32(VkConstants.VK_IMAGE_ASPECT_COLOR_BIT),
             layerCount: 1u,
         }
         region.dstSubresource = region.srcSubresource
-        region.extent = VkExtent3D{width: extent.width, height: extent.height, depth: 1u}
-        let copyImage = dispatch.vkCmdCopyImage
-        copyImage(
+        region.srcOffset0 = VkOffset3D{x: int32(extent.width)}
+        region.srcOffset1 = VkOffset3D{y: int32(extent.height), z: 1}
+        region.dstOffset0 = region.srcOffset0
+        region.dstOffset1 = region.srcOffset1
+        let blitImage = dispatch.vkCmdBlitImage
+        blitImage(
             commandBuffer,
             Image,
             VkConstants.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             swapchainImage,
             VkConstants.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             1u,
-            &region
+            &region,
+            VkConstants.VK_FILTER_NEAREST
         )
 
         VulkanTransitions.RecordImage(
