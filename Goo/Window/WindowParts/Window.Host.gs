@@ -552,7 +552,7 @@ public partial class Window {
         // and misreads two far-apart clicks as a double-click -- only the
         // simulation step is bounded; UpdateTree's wallDt/simDt split keeps them
         // separate.
-        let allowFrame = frameAllowed && (IsVisible || firstShowPending())
+        let allowFrame = frameAllowed && (drawsFrames() || firstShowPending())
         let stepDt = allowFrame ? Math.Min(simulationDt, 1.0 / 30.0) : 0.0
         let treeProfile = profiling ? profiler.Start() : FrameProfilePoint{}
         UpdateTree(dt, stepDt, windowTarget == nil || (allowFrame && !windowTarget!!.QueueWorkPending))
@@ -726,7 +726,7 @@ public partial class Window {
     guard let native = host else {
       return false
     }
-    if (!IsVisible && !firstShowPending()) || !hasDemand() || windowTarget?.QueueWorkPending == true {
+    if (!drawsFrames() && !firstShowPending()) || !hasDemand() || windowTarget?.QueueWorkPending == true {
       return false
     }
     if firstShowPending() { return true }
@@ -753,7 +753,7 @@ public partial class Window {
       return 1
     }
     let idle = idleWaitMs(nowTicks)
-    let demand = IsVisible && hasDemand()
+    let demand = drawsFrames() && hasDemand()
     let timed = SchedulerTimedServiceDue(nowTicks)
     if timed {
       return 0
@@ -808,7 +808,7 @@ public partial class Window {
   }
 
   private func nextScrollDeadlineSeconds() float64 {
-    if !IsVisible { return Double.PositiveInfinity }
+    if !drawsFrames() { return Double.PositiveInfinity }
     guard let n = node else { return Double.PositiveInfinity }
     let scrollers = layout.ScrollNodes(n)
     var deadline = Double.PositiveInfinity

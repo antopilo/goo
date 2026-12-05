@@ -279,30 +279,37 @@ internal class ScrollbarFixtures {
   }
 
   func SmoothScrollingWindowPolicyContract() bool {
-    let window = Window{ Root: ScrollbarFadeCell(fadingScrollbar()), Size: LayoutSize(100, 100), }
-    window.UpdateTree()
-    guard let root = window.Tree else { return false }
-    window.InputForTest.QueuePointerWheel(50.0F, 50.0F, 0.0F, -1.0F)
-    window.DrainQueuedInputForTest()
-    if root.ScrollTargetY <= 0.0F || root.ScrollY != 0.0F { return false }
-    window.UpdateTree(0.016)
-    if root.ScrollY <= 0.0F || root.ScrollY >= root.ScrollTargetY { return false }
+    // macOS wheel input skips the easing (MacWheelAppliesWithoutEasing), so the window policy is checked off Mac.
+    let savedMac = InputPolicy.Mac
+    InputPolicy.Mac = false
+    try {
+      let window = Window{ Root: ScrollbarFadeCell(fadingScrollbar()), Size: LayoutSize(100, 100), }
+      window.UpdateTree()
+      guard let root = window.Tree else { return false }
+      window.InputForTest.QueuePointerWheel(50.0F, 50.0F, 0.0F, -1.0F)
+      window.DrainQueuedInputForTest()
+      if root.ScrollTargetY <= 0.0F || root.ScrollY != 0.0F { return false }
+      window.UpdateTree(0.016)
+      if root.ScrollY <= 0.0F || root.ScrollY >= root.ScrollTargetY { return false }
 
-    window.SmoothScrolling = false
-    window.UpdateTree(0.016)
-    if root.ScrollY != root.ScrollTargetY { return false }
-    ScrollState.To(root, 0.0F, 0.0F, true)
-    window.InputForTest.QueuePointerWheel(50.0F, 50.0F, 0.0F, -1.0F)
-    window.DrainQueuedInputForTest()
-    window.UpdateTree(0.016)
-    if root.ScrollY <= 0.0F || root.ScrollY != root.ScrollTargetY { return false }
+      window.SmoothScrolling = false
+      window.UpdateTree(0.016)
+      if root.ScrollY != root.ScrollTargetY { return false }
+      ScrollState.To(root, 0.0F, 0.0F, true)
+      window.InputForTest.QueuePointerWheel(50.0F, 50.0F, 0.0F, -1.0F)
+      window.DrainQueuedInputForTest()
+      window.UpdateTree(0.016)
+      if root.ScrollY <= 0.0F || root.ScrollY != root.ScrollTargetY { return false }
 
-    ScrollState.To(root, 0.0F, 0.0F, true)
-    window.SmoothScrolling = true
-    window.InputForTest.QueuePointerWheel(50.0F, 50.0F, 0.0F, -1.0F)
-    window.DrainQueuedInputForTest()
-    window.UpdateTree(0.016)
-    return root.ScrollY > 0.0F && root.ScrollY < root.ScrollTargetY
+      ScrollState.To(root, 0.0F, 0.0F, true)
+      window.SmoothScrolling = true
+      window.InputForTest.QueuePointerWheel(50.0F, 50.0F, 0.0F, -1.0F)
+      window.DrainQueuedInputForTest()
+      window.UpdateTree(0.016)
+      return root.ScrollY > 0.0F && root.ScrollY < root.ScrollTargetY
+    } finally {
+      InputPolicy.Mac = savedMac
+    }
   }
 
   func IdleCaretDeadlineAndTouchMomentumContract() bool {

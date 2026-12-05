@@ -2377,6 +2377,31 @@ internal class InputFixtures {
     }
   }
 
+  func MacWheelAppliesWithoutEasing() bool {
+    let saved = InputPolicy.Mac
+    try {
+      InputPolicy.Mac = true
+      let mac = InputFixtureDriver(InputAxisScrollCell{}, 100, 100)
+      mac.Wheel(50.0F, 50.0F, 2.0F, 0.0F)
+      mac.Step(1.0 / 120.0)
+      guard let macScroll = mac.Window.Tree else { return false }
+      if macScroll.ScrollX != 20.0F { return false }
+      // A programmatic scroll queued after a wheel event still animates.
+      mac.Wheel(50.0F, 50.0F, 1.0F, 0.0F)
+      ScrollState.To(macScroll, 0.0F, 0.0F)
+      mac.Step(1.0 / 120.0)
+      if macScroll.ScrollX <= 0.0F || macScroll.ScrollX >= 20.0F { return false }
+      InputPolicy.Mac = false
+      let other = InputFixtureDriver(InputAxisScrollCell{}, 100, 100)
+      other.Wheel(50.0F, 50.0F, 1.0F, 0.0F)
+      other.Step(1.0 / 120.0)
+      guard let otherScroll = other.Window.Tree else { return false }
+      return otherScroll.ScrollX > 0.0F && otherScroll.ScrollX < otherScroll.ScrollTargetX
+    } finally {
+      InputPolicy.Mac = saved
+    }
+  }
+
   private func entryDriver(cell InputEntryCell) InputFixtureDriver {
     let driver = InputFixtureDriver(cell, 300, 100)
     driver.UseBindings()

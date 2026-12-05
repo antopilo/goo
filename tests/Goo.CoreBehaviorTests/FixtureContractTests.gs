@@ -522,6 +522,7 @@ class FixtureContractTests {
             yield Contract[InputFixtures]("PreventedHeldKeyRepeatsUntilReleased")
             yield Contract[InputFixtures]("MacShortcutPolicyRoutesCommandAndOptionWord")
             yield Contract[InputFixtures]("MacWheelUnitScrollsTenPerUnit")
+            yield Contract[InputFixtures]("MacWheelAppliesWithoutEasing")
             yield Contract[InputFixtures]("MouseRemainsPrimaryWhileTouchIsHeld")
             yield Contract[InputFixtures]("NestedWheelOwnershipAndBoundary")
             yield Contract[InputFixtures]("ShiftWheelUsesHorizontalScrollChain")

@@ -320,6 +320,11 @@ internal unsafe partial class SdlRuntime {
             }
           SDL.SetHint(SDL.SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1")
           SDL.SetHint(SDL.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")
+          // SDL turns macOS momentum scrolling off unless asked: a trackpad flick then stopped dead as the fingers lifted.
+          // macOS reads it once, when SDL registers the application's defaults during video initialization.
+          if OperatingSystem.IsMacOS() {
+            SDL.SetHint("SDL_MAC_SCROLL_MOMENTUM", "1")
+          }
           if !SDL.InitSubSystem(requiredSubsystems) {
             if requiresWayland {
               throw PlatformNotSupportedException(

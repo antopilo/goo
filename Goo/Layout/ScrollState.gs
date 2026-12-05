@@ -18,6 +18,9 @@ internal class ScrollNodeActivity {
   internal let Vertical ScrollAxisActivity = ScrollAxisActivity{}
   internal var Momentum ScrollMomentum?
   internal var MomentumElapsed float64
+  // Set by a macOS wheel or trackpad scroll: the next step moves straight to the target. macOS already smooths and carries
+  // its own scrolling, so easing toward each event trailed the fingers and blurred the momentum's end.
+  internal var SnapToTarget bool
 }
 
 internal class ScrollActivityStates {
@@ -141,6 +144,8 @@ internal partial class ScrollState {
     internal func To(n Node, x float32, y float32, immediate bool = false, activity bool = true) bool {
       Virtualization.State(n)?.CancelScroll()
       StopMomentum(n)
+      // A programmatic scroll animates even right after a macOS wheel event.
+      if let state = ScrollActivityStates.TryGet(n) { state.SnapToTarget = false }
       SyncEditor(n)
       return setTarget(n, x, y, immediate, activity)
     }
@@ -396,8 +401,13 @@ internal partial class ScrollState {
     internal func Step(n Node, k float32, dt float32 = 0.0F,
       reducedMotion bool = false) bool {
       let momentumChanged = stepMomentum(n, dt, reducedMotion)
-      let x = approach(n.ScrollX, n.ScrollTargetX, k)
-      let y = approach(n.ScrollY, n.ScrollTargetY, k)
+      var rate = k
+      if let state = ScrollActivityStates.TryGet(n) && state.SnapToTarget {
+        state.SnapToTarget = false
+        rate = 1.0F
+      }
+      let x = approach(n.ScrollX, n.ScrollTargetX, rate)
+      let y = approach(n.ScrollY, n.ScrollTargetY, rate)
       let changed = x != n.ScrollX || y != n.ScrollY
       n.ScrollX = x
       n.ScrollY = y

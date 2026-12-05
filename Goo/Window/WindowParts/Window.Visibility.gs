@@ -178,7 +178,16 @@ public partial class Window {
     if observedOcclusion == value { return }
     observedOcclusion = value
     notifications.RaiseOcclusionChanged(value)
+    // Changes made while the window drew nothing show at once.
+    if value != WindowOcclusion.Occluded { requestRender() }
   }
+
+  // A macOS window that is occluded (covered by other windows, on another Space, or behind a locked or sleeping display) shows nothing, so it draws
+  // no frames until it shows again, as a minimized window; a capture someone waits for still draws. Its tree keeps updating, and the frame it
+  // draws once seen holds every change.
+  private func drawsFrames() bool -> IsVisible
+    && (!OperatingSystem.IsMacOS() || observedOcclusion != WindowOcclusion.Occluded
+      || (captureOwner == WindowCaptureOwner.Public && captureStatus == WindowReadbackPollStatus.NotReady))
 
   private func observeVisibility() {
     let visible = IsVisible

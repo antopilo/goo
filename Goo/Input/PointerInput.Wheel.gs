@@ -89,6 +89,11 @@ internal partial class PointerInput {
       if x != 0.0F || y != 0.0F {
         let moved = ScrollState.By(n, x, y)
         consumed = consumed || moved.X != 0.0 || moved.Y != 0.0
+        // macOS wheel and trackpad deltas already carry the system's acceleration and momentum, so they apply as they come,
+        // as in native apps, instead of easing toward them.
+        if InputPolicy.Mac && (moved.X != 0.0 || moved.Y != 0.0) {
+          ScrollActivityStates.For(n).SnapToTarget = true
+        }
         if unitX > 0.0F { remainingX = remainingX - float32(moved.X) / unitX }
         if unitY > 0.0F { remainingY = remainingY - float32(moved.Y) / unitY }
       }
