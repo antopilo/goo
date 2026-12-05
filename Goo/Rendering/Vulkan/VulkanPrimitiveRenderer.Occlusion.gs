@@ -307,6 +307,84 @@ internal unsafe partial class VulkanPrimitiveRenderer {
         }
     }
 
+    /// Fills the opaque interior of a large root-target box with an attachment clear and returns it, so the box
+    /// shader runs only around it. Inside that interior the shader writes the box color unpacked from its
+    /// primitive record at full coverage and alpha, which source-over blending stores unchanged; the clear
+    /// stores the same color. Returns nil when the draw has no such interior larger than <paramref name="hidden"/>.
+    private func ClearOpaqueInterior(
+        commandBuffer VkCommandBuffer,
+        reference DrawRef,
+        frame SceneFrame,
+        drawIndex int32,
+        hidden PrimitiveClip?
+    ) PrimitiveClip? {
+        if layerDepth != 0 || currentTarget != nil || reference.ClipChainId != 0
+        || (reference.Kind != SceneDrawKind.SolidBox && reference.Kind != SceneDrawKind.RoundedBox) {
+            return nil
+        }
+        var interior = OccluderInterior(frame, reference)
+        var color = 0u
+        var opacity = 0.0F
+        if reference.Kind == SceneDrawKind.SolidBox {
+            let value = frame.SolidBoxes[reference.Index]
+            color = value.Color
+            opacity = value.Opacity
+        } else {
+            let value = frame.RoundedBoxes[reference.Index]
+            color = value.Color
+            opacity = value.Opacity
+            let border = MathF.Max(SnapBorderWidth(value.OpaqueBorderWidth), SnapBorderWidth(value.OpaqueBorderHeight))
+            if border > 0.0F {
+                let transform = ResolveTransform(frame, value.TransformIndex)
+                let inset = int32(MathF.Ceiling(border * MathF.Max(MathF.Abs(transform.A), MathF.Abs(transform.D))))
+                interior = Deflate(interior, inset)
+            }
+        }
+        interior = Intersect(
+            Intersect(interior, Deflate(RectClipPixels(frame, occlusionDrawRectClips[drawIndex]), 1)),
+            clipStack[clipDepth - 1]
+        )
+        let area = ClipArea(interior)
+        if area < OccludedBandMinimumPixels {
+            return nil
+        }
+        if let covered = hidden {
+            if ClipArea(covered) >= area {
+                return nil
+            }
+        }
+        FlushPendingPrimitiveDraw(commandBuffer)
+        let packed = PackColor(color, opacity)
+        var attachment = VkClearAttachment{}
+        attachment.aspectMask = uint32(VkConstants.VK_IMAGE_ASPECT_COLOR_BIT)
+        attachment.colorAttachment = 0u
+        attachment.clearValue.color.float32.values[0] = float32(packed.Rgb & 2047u) / 2047.0F
+        attachment.clearValue.color.float32.values[1] = float32((packed.Rgb >> 11) & 2047u) / 2047.0F
+        attachment.clearValue.color.float32.values[2] = float32((packed.Rgb >> 22) & 1023u) / 1023.0F
+        attachment.clearValue.color.float32.values[3] = float32(packed.Alpha & 1023u) / 1023.0F
+        var rect = VkClearRect{}
+        rect.rect.offset = VkOffset2D{x: interior.Left, y: interior.Top}
+        rect
+            .rect
+            .extent = VkExtent2D{
+            width: uint32(interior.Right - interior.Left),
+            height: uint32(interior.Bottom - interior.Top)
+        }
+        rect.baseArrayLayer = 0u
+        rect.layerCount = 1u
+        let clear = dispatch.vkCmdClearAttachments
+        clear(commandBuffer, 1u, &attachment, 1u, &rect)
+        recordDrawCallCount++
+        return interior
+    }
+
+    private func Deflate(value PrimitiveClip, amount int32) PrimitiveClip -> PrimitiveClip{
+        Left: value.Left + amount,
+        Top: value.Top + amount,
+        Right: value.Right - amount,
+        Bottom: value.Bottom - amount,
+    }
+
     private func PlanOccludedDraws(frame SceneFrame, damage PrimitiveClip) {
         var chunkIndex int32 = 0
         for drawIndex in 0 ... frame.DrawRefCount {

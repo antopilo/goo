@@ -680,8 +680,9 @@ internal unsafe partial class VulkanPrimitiveRenderer : IVulkanFrameResource {
             activeDrawIndex = drawIndex
             activeDrawChunkIndex = chunkIndex
             primitiveRecordOrdinal = primitiveRecordPlan[drawIndex]
-            if let hidden = HiddenRegion(reference, frame, drawIndex) {
-              ProcessDrawAround(commandBuffer, reference, frame, hidden)
+            let hidden = HiddenRegion(reference, frame, drawIndex)
+            if let around = ClearOpaqueInterior(commandBuffer, reference, frame, drawIndex, hidden) ?? hidden {
+              ProcessDrawAround(commandBuffer, reference, frame, around)
             } else {
               ProcessDraw(commandBuffer, reference, frame)
             }
